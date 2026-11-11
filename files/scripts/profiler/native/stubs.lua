@@ -3,7 +3,7 @@
 
 local ffi = require("ffi")
 local hook_block = dofile_once("mods/debug_helper/files/scripts/profiler/native/hook_block.lua") ---@type profiler_hook_block_module
-local x86 = dofile_once("mods/debug_helper/files/scripts/profiler/native/x86_assembler.lua") ---@type x86_assembler_module
+local x86 = dofile_once("mods/debug_helper/files/scripts/shared/x86_assembler.lua") ---@type x86_assembler_module
 local eax, ecx, edx, ebx, esp, ebp, esi, edi, al = x86.eax, x86.ecx, x86.edx, x86.ebx, x86.esp, x86.ebp, x86.esi, x86.edi, x86.al
 local at, byte_at, at_address = x86.at, x86.byte_at, x86.at_address
 

@@ -1,4 +1,4 @@
--- The x86 subset the hook stubs use. Operands go destination first, like Intel syntax.
+-- The x86 subset used by the profiler hooks and native exception handler. Operands go destination first.
 -- Encodings match what a real assembler picks, so a disassembly of the output reads like the source.
 
 local bit = require("bit")
