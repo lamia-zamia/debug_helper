@@ -4,13 +4,12 @@
 local ffi = require("ffi")
 local win32 = dofile_once("mods/debug_helper/files/scripts/shared/win32.lua") ---@type win32_module
 local hook_block = dofile_once("mods/debug_helper/files/scripts/profiler/native/hook_block.lua") ---@type profiler_hook_block_module
-local image_scanner = dofile_once("mods/debug_helper/files/scripts/profiler/native/image_scanner.lua") ---@type profiler_image_scanner_module
+local image_scanner = dofile_once("mods/debug_helper/files/scripts/shared/image_scanner.lua") ---@type image_scanner_module
 local stubs = dofile_once("mods/debug_helper/files/scripts/profiler/native/stubs.lua") ---@type profiler_stubs_module
+local recorder = dofile_once("mods/debug_helper/files/scripts/crash_recorder/recorder.lua") ---@type crash_recorder_module
 local ENVIRONMENT_VARIABLE = "DEBUG_HELPER_PROFILER"
 local LOG_PATH = "mods/debug_helper/profiler_install.log"
 local FUNCTION_CALLS_PER_FRAME = 30000
-local MEM_COMMIT_AND_RESERVE = 0x3000
-local PAGE_EXECUTE_READWRITE = 0x40
 
 local HOOK_ID = hook_block.HOOK_ID
 
@@ -28,19 +27,6 @@ local function log(line)
 	print("[profiler] " .. line)
 end
 
----Overwrites a pointer in read-only memory
----@param slot number
----@param value number
----@return boolean written
-local function write_slot(slot, value)
-	local address = ffi.cast("void*", slot)
-	local old_protection = ffi.new("uint32_t[1]")
-	if ffi.C.VirtualProtect(address, 4, PAGE_EXECUTE_READWRITE, old_protection) == 0 then return false end
-	ffi.cast("uint32_t*", slot)[0] = value
-	ffi.C.VirtualProtect(address, 4, old_protection[0], old_protection)
-	return true
-end
-
 ---Points a slot at its stub. A stub still in the slot's chain stays there: whatever went on top may call it, and
 ---installing above that would make the two call each other forever
 ---@param hook profiler_hook_entry
@@ -52,7 +38,7 @@ local function enable_hook(hook)
 		return
 	end
 	hook.original = current
-	if write_slot(hook.slot, hook.stub) then
+	if win32.write_protected_dword(hook.slot, hook.stub) then
 		hook.in_chain = 1
 	else
 		log("VirtualProtect failed for " .. ffi.string(hook.name))
@@ -74,7 +60,7 @@ local function disable_hooks(block)
 		local hook = block.hooks[index]
 		if ffi.cast("uint32_t*", hook.slot)[0] ~= hook.stub then
 			log("left in place, another mod hooked over it: " .. ffi.string(hook.name))
-		elseif write_slot(hook.slot, hook.original) then
+		elseif win32.write_protected_dword(hook.slot, hook.original) then
 			hook.in_chain = 0
 		end
 	end
@@ -96,7 +82,7 @@ local function add_hook(hooks, hook_type, hook_id, name, slot, material_offset)
 end
 
 ---Everything to hook, in id order per kind
----@param found profiler_scan_result
+---@param found image_scan_result
 ---@return profiler_planned_hook[] hooks
 ---@return boolean has_cells
 local function plan_hooks(found)
@@ -201,7 +187,7 @@ local function install()
 		return nil
 	end
 
-	local memory = ffi.C.VirtualAlloc(nil, hook_block.BLOCK_SIZE, MEM_COMMIT_AND_RESERVE, PAGE_EXECUTE_READWRITE)
+	local memory = ffi.C.VirtualAlloc(nil, hook_block.BLOCK_SIZE, win32.MEM_COMMIT_AND_RESERVE, win32.PAGE_EXECUTE_READWRITE)
 	if memory == nil then
 		log("VirtualAlloc failed, not hooking")
 		return nil
@@ -212,8 +198,10 @@ local function install()
 	ffi.copy(memory_bytes + hook_block.CODE_OFFSET, generated.code, #generated.code)
 	ffi.copy(memory_bytes + hook_block.LITERALS_OFFSET, ">S\0\0?\0", 6)
 	log(("code at 0x%x, %d bytes, %d hooks"):format(address + hook_block.CODE_OFFSET, #generated.code, #hooks))
+	-- Every hooked system update and the game loop return through these stubs, so they show up in crash frames.
+	recorder.add_region(address, hook_block.BLOCK_SIZE, "Debug Helper profiler hooks")
 
-	local control = hook_block.struct_at("profiler_control_block", memory)
+	local control = win32.struct_at("profiler_control_block", memory)
 	control.read_timestamp_stub = generated.read_timestamp_stub
 	local block = hook_block.open(memory)
 	control.magic, control.hook_count = hook_block.MAGIC, #hooks
@@ -224,7 +212,7 @@ local function install()
 	enable_function_hooks(control, lua_library)
 	ffi.copy(control.build, found.build:sub(1, 63))
 	fill_hook_entries(block, hooks)
-	ffi.C.SetEnvironmentVariableA(ENVIRONMENT_VARIABLE, ffi.C.GetCurrentProcessId() .. ":" .. address)
+	win32.set_process_variable(ENVIRONMENT_VARIABLE, tostring(address))
 	log("patching slots")
 	enable_hooks(block)
 	log("hooks installed")
@@ -235,11 +223,8 @@ end
 ---Address of a block left by an earlier Lua state of this process
 ---@return number?
 local function find_existing_block()
-	local buffer = ffi.new("char[32]")
-	if ffi.C.GetEnvironmentVariableA(ENVIRONMENT_VARIABLE, buffer, 32) == 0 then return nil end
-	-- A child process inherits the variable, so the address only counts under our own process id.
-	local process_id, address = ffi.string(buffer):match("^(%d+):(%d+)$")
-	return tonumber(process_id) == ffi.C.GetCurrentProcessId() and tonumber(address) or nil
+	local address = win32.get_process_variable(ENVIRONMENT_VARIABLE)
+	return address and tonumber(address)
 end
 
 ---Takes over hooks that outlived the old Lua state, or removes them if the profiler got turned off

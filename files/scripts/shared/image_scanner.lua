@@ -1,4 +1,5 @@
--- Finds hook points in a loaded module by import name and RTTI class name only: no address is specific to a build.
+-- Finds hook points and engine globals in a loaded module by import name and RTTI class name only: no address is
+-- specific to a build. The profiler hooks what it finds; the crash recorder uses it to name frames and read state.
 
 local ffi = require("ffi")
 local bit = require("bit")
@@ -11,28 +12,55 @@ local UPDATE_VFTABLE_OFFSET = 12
 local DRAW_VFTABLE_OFFSET = 16
 local CELL_GET_MATERIAL_VFTABLE_OFFSET = 0x30
 local CELL_UPDATE_VFTABLE_OFFSET = 0x54
+local DWORD_BYTES = 4
+local TYPE_DESCRIPTOR_PREFIX = 0x56413F2E -- ".?AV", the start of a class's mangled name
+local TYPE_DESCRIPTOR_NAME = 8 -- where a type descriptor keeps that name
+local LOCATOR_TYPE_DESCRIPTOR = 3 -- dword index in a complete object locator
+local BUILD_PREFIX_LOW, BUILD_PREFIX_HIGH = 0x74696F4E, 0x75422D61 -- "Noita-Bu"
+-- mov dword ptr [...], imm32: the opcode, the ModRM byte for an absolute address, and where its immediates can sit
+local MOV_IMMEDIATE = 0xC7
+local MODRM_ABSOLUTE = 0x05
+local MOV_IMMEDIATE_POSITIONS = { 2, 3, 6 }
+local MODRM_REG_SHIFT, MODRM_REG_MASK = 3, 7
+local ABSOLUTE_ADDRESS, ABSOLUTE_IMMEDIATE = 2, 6 -- in mov dword ptr [address], imm32
+local LONGEST_MOV_IMMEDIATE = 11
+local ENTITY_RESET_VALUE = 0xFFFFFFFF
+-- mov eax, [ecx + d8]; ret
+local MOV_EAX_FROM_ECX, MOV_ECX_DISPLACEMENT_MODRM, RET = 0x8B, 0x41, 0xC3
 
----@class profiler_found_system
+---@class image_found_system
 ---@field name string
 ---@field slot number
 
----@class profiler_found_cell
+---@class image_found_cell
 ---@field name string
 ---@field slot number
 ---@field material_offset integer
 
----@class profiler_scan_result
+---@class image_scan_result
 ---@field imports table<string, number> "dll!name" to slot address
----@field systems profiler_found_system[]
----@field cells profiler_found_cell[]
+---@field systems image_found_system[]
+---@field cells image_found_cell[]
 ---@field failures table<string, string> what was not found, and why
 ---@field build string
 ---@field updated_entity number? address of the updated-entity global
 ---@field update_slot number?
 ---@field draw_slot number?
 
----@class profiler_image_scanner_module
+---@class image_scanner_module
 local image_scanner = {}
+
+---Keeps the first value under a key, or false once a different one claims the same key
+---@param map table
+---@param key any
+---@param value any
+local function add_unique(map, key, value)
+	if map[key] == nil then
+		map[key] = value
+	else
+		map[key] = false
+	end
+end
 
 ---RTTI type descriptors by mangled name, false where a name is not unique. A descriptor's name is at +8 and
 ---dword aligned, so scanning aligned dwords finds them all
@@ -41,14 +69,9 @@ local image_scanner = {}
 local function find_type_descriptors(image)
 	local descriptors = {}
 	for _, section in ipairs(image.data_sections) do
-		for index = section.relative_address / 4, (section.relative_address + section.size) / 4 - 2 do
-			if image.dwords[index] == 0x56413F2E then -- ".?AV"
-				local name = ffi.string(image.bytes + index * 4)
-				if descriptors[name] == nil then
-					descriptors[name] = image.image_base + index * 4 - 8
-				else
-					descriptors[name] = false
-				end
+		for index = section.relative_address / DWORD_BYTES, (section.relative_address + section.size) / DWORD_BYTES - 2 do
+			if image.dwords[index] == TYPE_DESCRIPTOR_PREFIX then
+				add_unique(descriptors, ffi.string(image.bytes + index * DWORD_BYTES), image.image_base + index * DWORD_BYTES - TYPE_DESCRIPTOR_NAME)
 			end
 		end
 	end
@@ -99,10 +122,10 @@ end
 local function find_object_locators(image, wanted)
 	local locators = {}
 	for _, section in ipairs(image.data_sections) do
-		for index = section.relative_address / 4, (section.relative_address + section.size) / 4 - 4 do
+		for index = section.relative_address / DWORD_BYTES, (section.relative_address + section.size) / DWORD_BYTES - 4 do
 			if image.dwords[index] == 0 and image.dwords[index + 1] == 0 then
-				local name = wanted[image.dwords[index + 3]]
-				if name then locators[image.image_base + index * 4] = name end
+				local name = wanted[image.dwords[index + LOCATOR_TYPE_DESCRIPTOR]]
+				if name then locators[image.image_base + index * DWORD_BYTES] = name end
 			end
 		end
 	end
@@ -116,12 +139,29 @@ end
 local function find_vftable_candidates(image, locators)
 	local candidates = {}
 	for _, section in ipairs(image.data_sections) do
-		for index = section.relative_address / 4, (section.relative_address + section.size) / 4 - 2 do
+		for index = section.relative_address / DWORD_BYTES, (section.relative_address + section.size) / DWORD_BYTES - 2 do
 			local name = locators[image.dwords[index]]
-			if name and is_code(image, image.dwords[index + 1]) then candidates[image.image_base + (index + 1) * 4] = name end
+			if name and is_code(image, image.dwords[index + 1]) then candidates[image.image_base + (index + 1) * DWORD_BYTES] = name end
 		end
 	end
 	return candidates
+end
+
+---Counts a reset of a global to -1 by the mov at offset, and marks a candidate vftable it stores
+---@param bytes ffi.cdata*
+---@param offset integer
+---@param candidates table<number, string>
+---@param written table<number, boolean>
+---@param resets table<number, integer>
+local function record_immediate_write(bytes, offset, candidates, written, resets)
+	if bytes[offset + 1] == MODRM_ABSOLUTE and read_dword(bytes, offset + ABSOLUTE_IMMEDIATE) == ENTITY_RESET_VALUE then
+		local address = read_dword(bytes, offset + ABSOLUTE_ADDRESS)
+		resets[address] = (resets[address] or 0) + 1
+	end
+	for _, position in ipairs(MOV_IMMEDIATE_POSITIONS) do
+		local vftable = read_dword(bytes, offset + position)
+		if candidates[vftable] then written[vftable] = true end
+	end
 end
 
 ---Walks the code for `mov dword ptr [...], immediate`. A real vftable gets installed that way by a constructor,
@@ -134,16 +174,9 @@ local function scan_immediate_writes(image, candidates)
 	local bytes = image.bytes
 	local written, resets = {}, {}
 	for _, section in ipairs(image.code_sections) do
-		for offset = section.relative_address, section.relative_address + section.size - 11 do
-			if bytes[offset] == 0xC7 and bit.band(bit.rshift(bytes[offset + 1], 3), 7) == 0 then
-				if bytes[offset + 1] == 0x05 and read_dword(bytes, offset + 6) == 0xFFFFFFFF then
-					local address = read_dword(bytes, offset + 2)
-					resets[address] = (resets[address] or 0) + 1
-				end
-				for _, immediate_offset in ipairs({ offset + 2, offset + 3, offset + 6 }) do
-					local vftable = read_dword(bytes, immediate_offset)
-					if candidates[vftable] then written[vftable] = true end
-				end
+		for offset = section.relative_address, section.relative_address + section.size - LONGEST_MOV_IMMEDIATE do
+			if bytes[offset] == MOV_IMMEDIATE and bit.band(bit.rshift(bytes[offset + 1], MODRM_REG_SHIFT), MODRM_REG_MASK) == 0 then
+				record_immediate_write(bytes, offset, candidates, written, resets)
 			end
 		end
 	end
@@ -157,19 +190,14 @@ end
 local function unique_vftables(written, candidates)
 	local vftables = {}
 	for vftable in pairs(written) do
-		local name = candidates[vftable]
-		if vftables[name] == nil then
-			vftables[name] = vftable
-		else
-			vftables[name] = false
-		end
+		add_unique(vftables, candidates[vftable], vftable)
 	end
 	return vftables
 end
 
 ---Every system resets the updated-entity global once, and no other address comes close to that count
 ---@param resets table<number, integer>
----@param result profiler_scan_result
+---@param result image_scan_result
 local function find_updated_entity(resets, result)
 	local best, best_count, next_count = nil, 0, 0
 	for address, count in pairs(resets) do
@@ -179,7 +207,8 @@ local function find_updated_entity(resets, result)
 			next_count = count
 		end
 	end
-	if best and best_count >= #result.systems / 2 and best_count > next_count * 10 then
+	-- Without systems the count test proves nothing: any executable resets some global to -1.
+	if best and #result.systems > 0 and best_count >= #result.systems / 2 and best_count > next_count * 10 then
 		result.updated_entity = best
 	else
 		result.failures.updated_entity = "no clear reset target"
@@ -190,7 +219,7 @@ end
 ---@param image win32_loaded_image
 ---@param vftables table<string, number|false>
 ---@param system_names string[]
----@param result profiler_scan_result
+---@param result image_scan_result
 local function add_systems(image, vftables, system_names, result)
 	for _, name in ipairs(system_names) do
 		local vftable = vftables[name]
@@ -206,14 +235,14 @@ end
 ---cell layout disables this rather than reading the wrong field
 ---@param image win32_loaded_image
 ---@param vftables table<string, number|false>
----@param result profiler_scan_result
+---@param result image_scan_result
 local function add_cells(image, vftables, result)
 	local bytes = image.bytes
 	for _, name in ipairs(CELL_CLASSES) do
 		local vftable = vftables[name]
 		if vftable then
 			local getter = read_pointer(image, vftable + CELL_GET_MATERIAL_VFTABLE_OFFSET) - image.image_base
-			if bytes[getter] == 0x8B and bytes[getter + 1] == 0x41 and bytes[getter + 3] == 0xC3 then
+			if bytes[getter] == MOV_EAX_FROM_ECX and bytes[getter + 1] == MOV_ECX_DISPLACEMENT_MODRM and bytes[getter + 3] == RET then
 				result.cells[#result.cells + 1] = { name = name, slot = vftable + CELL_UPDATE_VFTABLE_OFFSET, material_offset = bytes[getter + 2] }
 			else
 				result.failures[name] = "get_material has an unknown shape"
@@ -227,7 +256,7 @@ end
 ---Finds the update and draw slots on DeathMatch
 ---@param image win32_loaded_image
 ---@param vftables table<string, number|false>
----@param result profiler_scan_result
+---@param result image_scan_result
 local function add_game_loop(image, vftables, result)
 	local vftable = vftables.DeathMatch
 	if
@@ -248,9 +277,9 @@ end
 local function find_build_name(image)
 	local build = "?"
 	for _, section in ipairs(image.data_sections) do
-		for index = section.relative_address / 4, (section.relative_address + section.size) / 4 - 4 do
-			if image.dwords[index] == 0x74696F4E and image.dwords[index + 1] == 0x75422D61 then -- "Noita-Bu"
-				build = ffi.string(image.bytes + index * 4)
+		for index = section.relative_address / DWORD_BYTES, (section.relative_address + section.size) / DWORD_BYTES - 4 do
+			if image.dwords[index] == BUILD_PREFIX_LOW and image.dwords[index + 1] == BUILD_PREFIX_HIGH then
+				build = ffi.string(image.bytes + index * DWORD_BYTES)
 				break
 			end
 		end
@@ -261,7 +290,7 @@ end
 ---Scans a loaded module for everything the hooks need
 ---@param module ffi.cdata* the module, laid out as loaded
 ---@param image_base number the base its stored pointers are relative to
----@return profiler_scan_result
+---@return image_scan_result
 function image_scanner.scan(module, image_base)
 	local image = win32.open_image(module, image_base)
 	local result = {

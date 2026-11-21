@@ -1,3 +1,19 @@
+---Installs before the profiler can patch the game
+---@return string output_stem
+local function start_crash_recorder()
+	local recorder = dofile_once("mods/debug_helper/files/scripts/crash_recorder/recorder.lua") ---@type crash_recorder_module
+	return recorder.install(ModSettingGet("debug_helper.CRASH_LUA_HISTORY_ENABLED") ~= false, ModGetActiveModIDs())
+end
+
+if ModSettingGet("debug_helper.CRASH_RECORDER_ENABLED") ~= false then
+	local succeeded, result = pcall(start_crash_recorder)
+	if succeeded then
+		print("[crash recorder] Recording to " .. result)
+	else
+		print("[crash recorder] Installation failed: " .. tostring(result))
+	end
+end
+
 local pixelscene_overlay = dofile_once("mods/debug_helper/files/scripts/pixelscenes/overlay.lua") ---@type pixelscene_overlay
 local profiler = dofile_once("mods/debug_helper/files/scripts/profiler/profiler.lua") ---@type profiler
 local profiler_viewer = dofile_once("mods/debug_helper/files/scripts/profiler/viewer/viewer.lua") ---@type profiler_viewer_module

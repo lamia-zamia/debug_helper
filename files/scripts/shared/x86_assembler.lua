@@ -14,6 +14,8 @@ local bit = require("bit")
 ---@class x86_assembler_module
 local x86 = {}
 
+local DWORD_BYTES = 4
+
 ---A register operand
 ---@param code integer
 ---@param is_byte boolean?
@@ -31,6 +33,7 @@ x86.ebp = register(5)
 x86.esi = register(6)
 x86.edi = register(7)
 x86.al = register(0, true)
+x86.cl = register(1, true)
 
 ---dword ptr [base + displacement]
 ---@param base x86_operand
@@ -212,6 +215,42 @@ function assembler:jae(label)
 	self:short_jump(0x73, label)
 end
 
+---jb label
+---@param label string
+function assembler:jb(label)
+	self:short_jump(0x72, label)
+end
+
+---jbe label
+---@param label string
+function assembler:jbe(label)
+	self:short_jump(0x76, label)
+end
+
+---ja label
+---@param label string
+function assembler:ja(label)
+	self:short_jump(0x77, label)
+end
+
+---js label
+---@param label string
+function assembler:js(label)
+	self:short_jump(0x78, label)
+end
+
+---jl label
+---@param label string
+function assembler:jl(label)
+	self:short_jump(0x7C, label)
+end
+
+---jle label
+---@param label string
+function assembler:jle(label)
+	self:short_jump(0x7E, label)
+end
+
 ---jmp label, or jmp [memory]
 ---@param target string|x86_operand
 function assembler:jmp(target)
@@ -246,7 +285,10 @@ end
 ---@param source x86_operand|number
 function assembler:mov(destination, source)
 	if type(source) == "number" then
-		if destination.kind == "register" then
+		if destination.kind == "register" and destination.is_byte then
+			self:emit(0xB0 + destination.code)
+			self:emit_byte(source)
+		elseif destination.kind == "register" then
 			self:emit(0xB8 + destination.code)
 			self:emit_dword(source)
 		elseif destination.is_byte then
@@ -304,6 +346,9 @@ function assembler:arithmetic(group_member, destination, source)
 			self:emit(opcode_base + 3)
 			self:emit_modrm(destination.code, source)
 		end
+	elseif destination == x86.al then
+		self:emit(opcode_base + 4)
+		self:emit_byte(source)
 	elseif destination.is_byte then
 		self:emit(0x80)
 		self:emit_modrm(group_member, destination)
@@ -327,6 +372,13 @@ end
 ---@param source x86_operand|number
 function assembler:add(destination, source)
 	self:arithmetic(0, destination, source)
+end
+
+---or destination, source
+---@param destination x86_operand
+---@param source x86_operand|number
+function assembler:or_(destination, source)
+	self:arithmetic(1, destination, source)
 end
 
 ---and destination, source
@@ -405,22 +457,106 @@ function assembler:imul(destination, source, factor)
 	self:emit_dword(factor)
 end
 
+---div source: edx:eax divided by source, quotient in eax, remainder in edx
+---@param source x86_operand
+function assembler:div(source)
+	self:emit(0xF7)
+	self:emit_modrm(6, source)
+end
+
+---The shift group: by an immediate count, or by cl
+---@param group_member integer
+---@param target x86_operand
+---@param count integer|x86_operand
+function assembler:shift(group_member, target, count)
+	if type(count) == "number" then
+		self:emit(0xC1)
+		self:emit_modrm(group_member, target)
+		self:emit(count)
+	else
+		assert(count == x86.cl, "a register shift count has to be cl")
+		self:emit(0xD3)
+		self:emit_modrm(group_member, target)
+	end
+end
+
 ---shl target, count
 ---@param target x86_operand
----@param count integer
+---@param count integer|x86_operand an immediate, or x86.cl
 function assembler:shl(target, count)
-	self:emit(0xC1)
-	self:emit_modrm(4, target)
-	self:emit(count)
+	self:shift(4, target, count)
 end
 
 ---shr target, count
 ---@param target x86_operand
----@param count integer
+---@param count integer|x86_operand an immediate, or x86.cl
 function assembler:shr(target, count)
-	self:emit(0xC1)
-	self:emit_modrm(5, target)
-	self:emit(count)
+	self:shift(5, target, count)
+end
+
+---shrd destination, source, cl
+---@param destination x86_operand
+---@param source x86_operand
+function assembler:shrd_cl(destination, source)
+	self:emit(0x0F, 0xAD)
+	self:emit_modrm(source.code, destination)
+end
+
+---fstp qword ptr [memory]: pops the x87 result a cdecl function returns a double in
+---@param memory x86_operand
+function assembler:fstp_qword(memory)
+	self:emit(0xDD)
+	self:emit_modrm(3, memory)
+end
+
+---cld, so the string instructions below step forward
+function assembler:cld()
+	self:emit(0xFC)
+end
+
+---lodsb
+function assembler:lodsb()
+	self:emit(0xAC)
+end
+
+---stosb
+function assembler:stosb()
+	self:emit(0xAA)
+end
+
+---stosd
+function assembler:stosd()
+	self:emit(0xAB)
+end
+
+---rep stosd
+function assembler:rep_stosd()
+	self:emit(0xF3, 0xAB)
+end
+
+---rep movsd
+function assembler:rep_movsd()
+	self:emit(0xF3, 0xA5)
+end
+
+---rep movsb
+function assembler:rep_movsb()
+	self:emit(0xF3, 0xA4)
+end
+
+---repe cmpsd
+function assembler:repe_cmpsd()
+	self:emit(0xF3, 0xA7)
+end
+
+---repne scasb
+function assembler:repne_scasb()
+	self:emit(0xF2, 0xAE)
+end
+
+---pause, the spin-wait hint
+function assembler:pause()
+	self:emit(0xF3, 0x90)
 end
 
 ---push register, immediate or dword ptr [memory]
@@ -462,6 +598,60 @@ end
 function assembler:lock_cmpxchg(memory, source)
 	self:emit(0xF0, 0x0F, 0xB1)
 	self:emit_modrm(source.code, memory)
+end
+
+---Zeroes count dwords at destination: an address, or memory whose address lea takes. Clobbers eax, ecx and edi
+---@param destination number|x86_operand
+---@param count integer
+function assembler:zero_dwords(destination, count)
+	self:xor(x86.eax, x86.eax)
+	if type(destination) == "number" then
+		self:mov(x86.edi, destination)
+	else
+		self:lea(x86.edi, destination)
+	end
+	self:mov(x86.ecx, count)
+	self:cld()
+	self:rep_stosd()
+end
+
+---Lowers an unsigned register to limit when it is above it. Places the label, so it must be new to the routine
+---@param target x86_operand
+---@param limit number
+---@param label string
+function assembler:limit_unsigned(target, limit, label)
+	self:cmp(target, limit)
+	self:jbe(label)
+	self:mov(target, limit)
+	self:label(label)
+end
+
+---Takes a zero-or-one lock word without waiting: ZF is set when this thread got it. Clobbers eax and ecx
+---@param lock x86_operand
+function assembler:try_lock(lock)
+	self:xor(x86.eax, x86.eax)
+	self:mov(x86.ecx, 1)
+	self:lock_cmpxchg(lock, x86.ecx)
+end
+
+---Pushes the arguments right to left and calls, for a callee that pops them itself (stdcall)
+---@param target number|x86_operand
+---@param ... x86_operand|number the arguments in C order
+function assembler:call_stdcall(target, ...)
+	local arguments = { ... }
+	for index = #arguments, 1, -1 do
+		self:push(arguments[index])
+	end
+	self:call(target)
+end
+
+---Pushes the arguments right to left, calls, then pops them (cdecl)
+---@param target number|x86_operand
+---@param ... x86_operand|number the arguments in C order
+function assembler:call_cdecl(target, ...)
+	self:call_stdcall(target, ...)
+	local count = select("#", ...)
+	if count > 0 then self:add(x86.esp, count * DWORD_BYTES) end
 end
 
 ---rdtsc

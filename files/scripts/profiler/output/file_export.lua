@@ -3,6 +3,7 @@
 
 local ffi = require("ffi")
 local hook_block = dofile_once("mods/debug_helper/files/scripts/profiler/native/hook_block.lua") ---@type profiler_hook_block_module
+local win32 = dofile_once("mods/debug_helper/files/scripts/shared/win32.lua") ---@type win32_module
 local sessions = dofile_once("mods/debug_helper/files/scripts/profiler/capture/session.lua") ---@type profiler_sessions_module
 local OUTPUT_DIRECTORY = "mods/debug_helper/profiler_output"
 local STEP_BUDGET_MS = 2
@@ -105,7 +106,7 @@ function file_export.start_trace(session, first_event, name, quiet, spike)
 	local block = session.block
 	local write_position = block.control.event_write
 	local oldest = math.max(0, write_position - EVENT_COUNT + hook_block.RING_MARGIN)
-	local ring_copy = table.remove(state.spare_ring_copies) or hook_block.new_array("profiler_event", EVENT_COUNT)
+	local ring_copy = table.remove(state.spare_ring_copies) or win32.new_array("profiler_event", EVENT_COUNT)
 	ffi.copy(ring_copy, block.events, EVENT_COUNT * ffi.sizeof("profiler_event"))
 	state.queue[#state.queue + 1] = {
 		name = name,

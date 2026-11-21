@@ -4,11 +4,13 @@
 local ffi = require("ffi")
 local hook_block = dofile_once("mods/debug_helper/files/scripts/profiler/native/hook_block.lua") ---@type profiler_hook_block_module
 local x86 = dofile_once("mods/debug_helper/files/scripts/shared/x86_assembler.lua") ---@type x86_assembler_module
+local win32 = dofile_once("mods/debug_helper/files/scripts/shared/win32.lua") ---@type win32_module
+local luajit_abi = dofile_once("mods/debug_helper/files/scripts/shared/luajit_abi.lua") ---@type luajit_abi_module
 local eax, ecx, edx, ebx, esp, ebp, esi, edi, al = x86.eax, x86.ecx, x86.edx, x86.ebx, x86.esp, x86.ebp, x86.esi, x86.edi, x86.al
 local at, byte_at, at_address = x86.at, x86.byte_at, x86.at_address
 
 local HOOK_ID = hook_block.HOOK_ID
-local CURRENT_THREAD_ID = x86.fs_at(0x24)
+local CURRENT_THREAD_ID = x86.fs_at(win32.TEB_THREAD_ID)
 local CELL_HASH_FACTOR = 0x9E3779B1
 local CELL_HASH_SHIFT = 20 -- leaves 12 bits: CELL_COUNTER_COUNT is 4096
 local CELL_TIMING_MASK = 63 -- times 1 call in 64
@@ -17,11 +19,12 @@ local CELL_COUNTERS_MASK = (hook_block.CELL_COUNTER_COUNT - 1) * CELL_COUNTER_SI
 local MAX_PATH_CHARS = 99
 local LUA_HOOKCALL, LUA_HOOKRET = 0, 1
 local LUA_MASKCALL_AND_RET = 3
-local LUA_TFUNCTION = 6
-local LUAJIT_MODE_OFF, LUAJIT_MODE_ON, LUAJIT_MODE_FLUSH = 0, 0x100, 0x200 -- all with LUAJIT_MODE_ENGINE, which is 0
-local LUA_DEBUG_ON_STACK = -0x80 -- lua_Debug is 100 bytes
+local LUA_TFUNCTION = luajit_abi.LUA_TFUNCTION
+local LUAJIT_MODE_OFF, LUAJIT_MODE_ON, LUAJIT_MODE_FLUSH = luajit_abi.LUAJIT_MODE_OFF, luajit_abi.LUAJIT_MODE_ON, luajit_abi.LUAJIT_MODE_FLUSH
+local LUA_DEBUG_ON_STACK = -0x80
 
-local LUA_DEBUG_EVENT, LUA_DEBUG_WHAT, LUA_DEBUG_SOURCE, LUA_DEBUG_LINE_DEFINED, LUA_DEBUG_FRAME_SLOT = 0, 12, 16, 28, 96
+local LUA_DEBUG_EVENT, LUA_DEBUG_WHAT, LUA_DEBUG_SOURCE = luajit_abi.LUA_DEBUG_EVENT, luajit_abi.LUA_DEBUG_WHAT, luajit_abi.LUA_DEBUG_SOURCE
+local LUA_DEBUG_LINE_DEFINED, LUA_DEBUG_FRAME_SLOT = luajit_abi.LUA_DEBUG_LINE_DEFINED, luajit_abi.LUA_DEBUG_FRAME_SLOT
 
 ---Byte offset of a profiler_event field
 ---@param field string

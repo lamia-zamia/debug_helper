@@ -1,7 +1,7 @@
 -- The layout of the memory block Lua shares with the generated stubs, as C structs and offsets.
 
 local ffi = require("ffi")
-dofile_once("mods/debug_helper/files/scripts/shared/win32.lua") -- the rest of the profiler relies on its declarations
+local win32 = dofile_once("mods/debug_helper/files/scripts/shared/win32.lua") ---@type win32_module
 
 ffi.cdef([[
 typedef struct {
@@ -121,33 +121,6 @@ hook_block.HOOK_ID = {
 	FUNCTION = 5001, -- a Lua function, from the lua_sethook hook
 }
 
----Views memory as one C struct
----@generic Struct
----@param struct_name `Struct`
----@param address ffi.cdata*
----@return Struct
-function hook_block.struct_at(struct_name, address)
-	return ffi.cast(struct_name .. "*", address)
-end
-
----Views memory as an array of C structs, indexed from 0
----@generic Struct
----@param struct_name `Struct`
----@param address ffi.cdata*
----@return Struct[]
-function hook_block.array_at(struct_name, address)
-	return ffi.cast(struct_name .. "*", address)
-end
-
----Allocates a zeroed array of C structs, indexed from 0
----@generic Struct
----@param struct_name `Struct`
----@param count integer
----@return Struct[]
-function hook_block.new_array(struct_name, count)
-	return ffi.new(struct_name .. "[?]", count)
-end
-
 ---QueryPerformanceCounter, the clock timestamps get calibrated against
 ---@return number
 function hook_block.read_wall_clock()
@@ -161,14 +134,14 @@ end
 ---@return profiler_hook_block
 function hook_block.open(address)
 	local bytes = ffi.cast("uint8_t*", address)
-	local control = hook_block.struct_at("profiler_control_block", bytes)
+	local control = win32.struct_at("profiler_control_block", bytes)
 	local read_counter = ffi.cast("uint64_t(*)(void)", control.read_timestamp_stub)
 	return {
 		control = control,
-		hooks = hook_block.array_at("profiler_hook_entry", bytes + hook_block.HOOKS_OFFSET),
-		events = hook_block.array_at("profiler_event", bytes + hook_block.EVENTS_OFFSET),
-		cells = hook_block.array_at("profiler_cell_counter", bytes + hook_block.CELLS_OFFSET),
-		samples = hook_block.array_at("profiler_sample", bytes + hook_block.SAMPLES_OFFSET),
+		hooks = win32.array_at("profiler_hook_entry", bytes + hook_block.HOOKS_OFFSET),
+		events = win32.array_at("profiler_event", bytes + hook_block.EVENTS_OFFSET),
+		cells = win32.array_at("profiler_cell_counter", bytes + hook_block.CELLS_OFFSET),
+		samples = win32.array_at("profiler_sample", bytes + hook_block.SAMPLES_OFFSET),
 		read_timestamp = function()
 			return tonumber(read_counter()) or 0
 		end,

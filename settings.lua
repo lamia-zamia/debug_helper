@@ -4,6 +4,20 @@ local mod_id = "debug_helper"
 
 mod_settings = {
 	{
+		id = "CRASH_RECORDER_ENABLED",
+		ui_name = "Native crash recorder",
+		ui_description = "Records native faults to a log and minidump in Noita's crashes folder.\nApplies on the next game restart.",
+		value_default = true,
+		scope = MOD_SETTING_SCOPE_RUNTIME_RESTART,
+	},
+	{
+		id = "CRASH_LUA_HISTORY_ENABLED",
+		ui_name = "Lua history in crash reports",
+		ui_description = "Keeps recent Lua calls into the engine in memory. Requires the native crash recorder. Applies on the next game restart.",
+		value_default = true,
+		scope = MOD_SETTING_SCOPE_RUNTIME_RESTART,
+	},
+	{
 		id = "PROFILER_ENABLED",
 		ui_name = "Profiler",
 		ui_description = "Unsafe: patches the running game. Applies on the next game restart.\nWrites mods/debug_helper/profiler_report.txt. Send that file when reporting lag.",
