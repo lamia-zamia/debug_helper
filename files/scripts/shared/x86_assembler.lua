@@ -251,11 +251,14 @@ function assembler:jle(label)
 	self:short_jump(0x7E, label)
 end
 
----jmp label, or jmp [memory]
----@param target string|x86_operand
+---jmp label, address, or jmp [memory]
+---@param target string|number|x86_operand
 function assembler:jmp(target)
 	if type(target) == "string" then
 		self:short_jump(0xEB, target)
+	elseif type(target) == "number" then
+		self:emit(0xE9)
+		self:emit_dword(target - (self:here() + 4))
 	else
 		self:emit(0xFF)
 		self:emit_modrm(4, target)

@@ -22,6 +22,7 @@ Settings are under `Mods` > `Mod settings` > `Debug Helper`.
 - **[Crash analyzer](readme/crash_analyzer.md):** enabled by default. Configure `Native crash recorder` and `Lua history in crash reports` in settings, then restart. After a crash, check `crashes/noita-native-*.log` and its matching `.dmp` in the game's folder.
 - **[Profiler](readme/profiler.md):** enable `Profiler` in settings and restart. It writes `mods/debug_helper/profiler_report.txt` automatically. Open the window or overlay from `View` > `Debug Helper` > `Profiler` / `Profiler overlay`.
 - **[Pixel scenes](readme/pixel_scenes.md):** open `View` > `Debug Helper` > `Pixel scenes` to inspect scenes on screen.
+- **Full paths in Lua errors:** enabled by default. Lua errors in the game's log name every file in full instead of cutting long paths to `[string "mods/.../capt..."]`. Turn off `Full paths in Lua errors` in settings and restart to get the game's own text back.
 
 The linked guides cover report interpretation, controls, exports and limitations.
 

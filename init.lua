@@ -14,6 +14,22 @@ if ModSettingGet("debug_helper.CRASH_RECORDER_ENABLED") ~= false then
 	end
 end
 
+---Points the engine's Lua error log at full chunk paths
+---@return string outcome
+local function start_error_paths()
+	local error_paths = dofile_once("mods/debug_helper/files/scripts/error_paths/installer.lua") ---@type error_paths_module
+	return error_paths.install()
+end
+
+if ModSettingGet("debug_helper.FULL_ERROR_PATHS_ENABLED") ~= false then
+	local succeeded, result = pcall(start_error_paths)
+	if succeeded then
+		print("[error paths] " .. result)
+	else
+		print("[error paths] Installation failed: " .. tostring(result))
+	end
+end
+
 local pixelscene_overlay = dofile_once("mods/debug_helper/files/scripts/pixelscenes/overlay.lua") ---@type pixelscene_overlay
 local profiler = dofile_once("mods/debug_helper/files/scripts/profiler/profiler.lua") ---@type profiler
 local profiler_viewer = dofile_once("mods/debug_helper/files/scripts/profiler/viewer/viewer.lua") ---@type profiler_viewer_module

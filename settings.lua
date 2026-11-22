@@ -18,6 +18,13 @@ mod_settings = {
 		scope = MOD_SETTING_SCOPE_RUNTIME_RESTART,
 	},
 	{
+		id = "FULL_ERROR_PATHS_ENABLED",
+		ui_name = "Full paths in Lua errors",
+		ui_description = 'Lua errors in the log name files in full instead of cutting them to\n[string "mods/.../capt..."]. Patches the game. Applies on the next game restart.',
+		value_default = true,
+		scope = MOD_SETTING_SCOPE_RUNTIME_RESTART,
+	},
+	{
 		id = "PROFILER_ENABLED",
 		ui_name = "Profiler",
 		ui_description = "Unsafe: patches the running game. Applies on the next game restart.\nWrites mods/debug_helper/profiler_report.txt. Send that file when reporting lag.",
