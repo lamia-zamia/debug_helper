@@ -1,6 +1,35 @@
 local sessions = dofile_once("mods/debug_helper/files/scripts/profiler/capture/session.lua") ---@type profiler_sessions_module
 local samplers = dofile_once("mods/debug_helper/files/scripts/profiler/capture/samplers.lua") ---@type profiler_samplers_module
 local census = dofile_once("mods/debug_helper/files/scripts/profiler/capture/census.lua") ---@type profiler_census_module
+local lua_sampler = dofile_once("mods/debug_helper/files/scripts/profiler/capture/lua_sampler.lua") ---@type profiler_lua_sampler_module
+
+local LUA_SAMPLE_KINDS = {
+	compiled = "compiled Lua",
+	api = "C function: game API or library",
+	builtin = "Lua builtin",
+	interpreted = "interpreted Lua somewhere under this callback",
+	gc = "garbage collection",
+	jit = "JIT compiler and trace exits",
+	unknown = "not identified",
+}
+
+---@class profiler_lua_caller_row
+---@field label string
+---@field ms_per_frame number
+---@field samples integer
+
+---@class profiler_lua_row
+---@field label string
+---@field kind string
+---@field ms_per_frame number
+---@field samples integer
+---@field callers profiler_lua_caller_row[] largest first
+
+---@class profiler_lua_rows
+---@field rows profiler_lua_row[] largest first
+---@field samples integer
+---@field lua_ms_per_frame number what the samples share out: time inside lua_pcall
+
 ---@class profiler_entity_file_share
 ---@field file string
 ---@field ms_per_frame number
@@ -114,6 +143,7 @@ local function merge_bucket(into, bucket)
 		sessions.add_material(into, name, material.cells, material.ticks)
 	end
 	merge_entity_samples(into, bucket)
+	lua_sampler.merge(into, bucket)
 end
 
 ---A copy of a bucket, which later frames leave alone
@@ -314,6 +344,13 @@ function queries.thread_rows(session)
 	return rows
 end
 
+---Whether a chunk name is a Lua file, not code loaded from a string
+---@param path string
+---@return boolean
+function queries.is_file_path(path)
+	return path:find("^[%w_%-%./]+%.lua$") ~= nil
+end
+
 ---A file's text as lines, read once
 ---@param session profiler_session
 ---@param path string
@@ -322,6 +359,11 @@ local function lines_of_file(session, path)
 	local lines = session.file_lines[path]
 	if lines then return lines end
 	lines = {}
+	-- Code loaded from a string has the code as its chunk name, and the game logs an error for it even under pcall.
+	if not queries.is_file_path(path) then
+		session.file_lines[path] = lines
+		return lines
+	end
 	local succeeded, content = pcall(function()
 		return ModTextFileGetContent and ModTextFileGetContent(path)
 	end)
@@ -348,6 +390,59 @@ function queries.function_label(session, path, line)
 	label = name and (name .. "()") or "function"
 	session.function_labels[key] = label
 	return label
+end
+
+---"path:line name()" for a Lua function
+---@param session profiler_session
+---@param path string
+---@param line integer
+---@return string
+local function lua_function_label(session, path, line)
+	if not queries.is_file_path(path) then path = ('[code "%s..."]'):format(path:match("^[^\r\n]*"):sub(1, 40)) end
+	if line == 0 then return path .. " (main chunk)" end
+	return ("%s:%d %s"):format(path, line, queries.function_label(session, path, line))
+end
+
+---Lua time by function, from the sampler: each row's share of the samples times the time measured inside lua_pcall
+---@param session profiler_session
+---@param totals profiler_bucket
+---@return profiler_lua_rows
+function queries.lua_rows(session, totals)
+	local frames = math.max(totals.frame_count, 1)
+	local lua_ms = totals.category_ticks.scripts / session.ticks_per_ms / frames
+	local ms_per_sample = totals.lua_sample_count > 0 and lua_ms / totals.lua_sample_count or 0
+	local rows = {}
+	for _, entry in pairs(totals.lua_samples) do
+		local label = entry.name
+		if entry.kind == "compiled" or entry.kind == "interpreted" then
+			label = lua_function_label(session, entry.name, entry.line)
+		elseif entry.kind == "gc" or entry.kind == "jit" then
+			label = LUA_SAMPLE_KINDS[entry.kind]
+		end
+		local row = {
+			label = label,
+			kind = LUA_SAMPLE_KINDS[entry.kind],
+			ms_per_frame = entry.samples * ms_per_sample,
+			samples = entry.samples,
+			callers = {},
+		}
+		for caller, count in pairs(entry.callers) do
+			local path, line = caller:match("^(.*):(%-?%d+)$")
+			local caller_label = path and lua_function_label(session, path, tonumber(line) or 0) or caller
+			row.callers[#row.callers + 1] = { label = caller_label, ms_per_frame = count * ms_per_sample, samples = count }
+		end
+		table.sort(row.callers, by_ms_per_frame)
+		rows[#rows + 1] = row
+	end
+	table.sort(rows, by_ms_per_frame)
+	return { rows = rows, samples = totals.lua_sample_count, lua_ms_per_frame = lua_ms }
+end
+
+---Whether the Lua sampler is running
+---@param session profiler_session
+---@return boolean
+function queries.lua_sampler_active(session)
+	return session.block.control.lua_sampler_enabled ~= 0
 end
 
 ---Items of a frame, largest first

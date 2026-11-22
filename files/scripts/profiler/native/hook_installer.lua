@@ -142,26 +142,34 @@ local function enable_function_hooks(control, lua_library)
 	control.function_call_limit = FUNCTION_CALLS_PER_FRAME
 end
 
----Starts the thread that samples which entity is being updated
+---Starts the thread that samples which entity is being updated and which Lua function runs. The Lua half stays
+---off until the session has checked the LuaJIT offsets against its own state
 ---@param control profiler_control_block
 ---@param updated_entity number?
 ---@param sampler_entry number
 local function start_sampler(control, updated_entity, sampler_entry)
-	local sleep_function = ffi.C.GetProcAddress(ffi.C.GetModuleHandleA("kernel32.dll"), "Sleep")
-	if not updated_entity or sleep_function == nil then
-		log("no entity sampler in this build")
+	local kernel = ffi.C.GetModuleHandleA("kernel32.dll")
+	local sleep_function = ffi.C.GetProcAddress(kernel, "Sleep")
+	local is_bad_read_ptr = ffi.C.GetProcAddress(kernel, "IsBadReadPtr")
+	if sleep_function == nil or is_bad_read_ptr == nil then
+		log("Sleep or IsBadReadPtr not found, no sampler")
 		return
 	end
-	control.updated_entity_global = updated_entity
 	control.sleep_function = win32.address_of(sleep_function)
-	control.sampler_enabled = 1
+	control.is_bad_read_ptr = win32.address_of(is_bad_read_ptr)
+	if updated_entity then
+		control.updated_entity_global = updated_entity
+		control.sampler_enabled = 1
+	else
+		log("no entity sampler in this build")
+	end
 	local thread = ffi.C.CreateThread(nil, 0, ffi.cast("void*", sampler_entry), nil, 0, nil)
 	if thread ~= nil then
 		ffi.C.CloseHandle(thread)
-		log(("entity sampler started, global at 0x%x"):format(updated_entity))
+		log(("sampler started, entity global at 0x%x"):format(updated_entity or 0))
 	else
-		control.sampler_enabled = 0
-		log("CreateThread failed, no entity sampler")
+		control.sampler_enabled, control.sleep_function = 0, 0
+		log("CreateThread failed, no sampler")
 	end
 end
 
@@ -241,6 +249,7 @@ local function attach(address, enabled)
 	if not enabled then
 		disable_hooks(block)
 		control.sampler_enabled = 0
+		control.lua_sampler_enabled = 0
 		control.function_hooks_enabled = 0
 		log("hooks removed")
 		return nil

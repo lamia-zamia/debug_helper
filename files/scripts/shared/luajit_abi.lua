@@ -17,6 +17,28 @@ local luajit_abi = {
 	LUA_DEBUG_CURRENT_LINE = 20,
 	LUA_DEBUG_LINE_DEFINED = 28,
 	LUA_DEBUG_FRAME_SLOT = 96, -- i_ci, private to LuaJIT
+	-- Internal structs of the shipped lua51.dll (2.0.4, x86), measured: docs/luajit.md in the repo root
+	LUA_STATE_SIZE = 48,
+	LUA_STATE_GLOBAL = 8,
+	LUA_STATE_BASE = 16,
+	LUA_STATE_TOP = 20,
+	LUA_STATE_STACK = 28,
+	LUA_STATE_STACK_SLOTS = 44,
+	GLOBAL_HOOK_FUNCTION = 0xC0,
+	GLOBAL_VMSTATE = 0xCC,
+	GLOBAL_JIT_BASE = 0xDC,
+	VMSTATE_INTERPRETER = -1,
+	VMSTATE_C = -2,
+	VMSTATE_GC = -3,
+	FUNCTION_TYPE = 5, -- byte: 8 for a function, 7 for a prototype, 4 for a string
+	FUNCTION_FFID = 6, -- byte: 0 Lua, 1 plain C, more for a builtin
+	FUNCTION_PC = 16,
+	FUNCTION_C_ADDRESS = 20,
+	PROTO_SIZE = 64, -- the bytecode follows the prototype
+	PROTO_CHUNK_NAME = 40,
+	PROTO_FIRST_LINE = 44,
+	STRING_LENGTH = 12,
+	STRING_TEXT = 16,
 }
 
 return luajit_abi

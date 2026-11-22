@@ -74,6 +74,8 @@ local hook_block = dofile_once("mods/debug_helper/files/scripts/profiler/native/
 ---@field item_stats table<string, profiler_item_stats>
 ---@field material_stats table<string, profiler_material_stats>
 ---@field entity_samples table<string, profiler_entity_samples> by system name
+---@field lua_samples table<string, profiler_lua_sample_entry> by kind, name and line
+---@field lua_sample_count integer
 
 ---@class profiler_ranked_ticks
 ---@field key string
@@ -149,6 +151,10 @@ local hook_block = dofile_once("mods/debug_helper/files/scripts/profiler/native/
 ---@field sample_cursor number
 ---@field samples_read integer
 ---@field samples_lost integer
+---@field lua_sample_cursor number
+---@field lua_samples_read integer
+---@field lua_samples_lost integer
+---@field lua_sampler_status string? nil until the first tick checks the LuaJIT layout
 ---@field events_dropped integer
 ---@field events_unmatched integer
 ---@field hook_names table<integer, string>
@@ -287,6 +293,8 @@ function sessions.new_bucket(first_frame)
 		item_stats = {},
 		material_stats = {},
 		entity_samples = {},
+		lua_samples = {},
+		lua_sample_count = 0,
 	}
 end
 
@@ -311,6 +319,9 @@ function sessions.new(block)
 		sample_cursor = block.control.sample_write,
 		samples_read = 0,
 		samples_lost = 0,
+		lua_sample_cursor = block.control.lua_sample_write,
+		lua_samples_read = 0,
+		lua_samples_lost = 0,
 		events_dropped = 0,
 		events_unmatched = 0,
 		hook_names = hook_names,

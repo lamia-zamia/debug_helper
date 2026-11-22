@@ -21,7 +21,9 @@ typedef struct {
 	uint32_t function_hooks_available, function_hooks_enabled, function_calls, function_call_limit;
 	uint32_t last_lua_state, reader_lua_state, main_thread_id;
 	uint32_t lua_gethook, lua_sethook, jit_setmode;
+	uint32_t active_lua_state, active_lua_function, lua_sampler_enabled, lua_sample_write, is_bad_read_ptr;
 } profiler_control_block;
+typedef struct { int32_t vmstate; uint32_t running, caller, unused; } profiler_lua_sample;
 ]])
 
 ---@class profiler_event
@@ -37,6 +39,12 @@ typedef struct {
 ---@class profiler_sample
 ---@field entity entity_id
 ---@field system integer hook id of the system that was running
+
+---@class profiler_lua_sample
+---@field vmstate integer LuaJIT's VM state: a trace number while compiled code runs, below 0 otherwise
+---@field running integer GCfunc running, or the lua_pcall callback when the frame is unknown; 0 if unreadable
+---@field caller integer GCfunc of the Lua caller, C functions only; 0 if none
+---@field unused integer pads the slot to 16 bytes for the stub's shift
 
 ---@class profiler_cell_counter
 ---@field material integer CellData pointer, set once when the material claims the slot
@@ -78,6 +86,11 @@ typedef struct {
 ---@field lua_gethook integer
 ---@field lua_sethook integer
 ---@field jit_setmode integer
+---@field active_lua_state integer state inside the innermost lua_pcall on the game thread, 0 outside Lua
+---@field active_lua_function integer GCfunc that lua_pcall called
+---@field lua_sampler_enabled integer set once the LuaJIT struct offsets checked out
+---@field lua_sample_write integer
+---@field is_bad_read_ptr integer
 
 ---@class profiler_hook_block
 ---@field control profiler_control_block
@@ -85,6 +98,7 @@ typedef struct {
 ---@field events profiler_event[] ring, from 0
 ---@field cells profiler_cell_counter[] hash table, from 0
 ---@field samples profiler_sample[] ring, from 0
+---@field lua_samples profiler_lua_sample[] ring, from 0
 ---@field read_timestamp fun(): number
 
 ---@class profiler_hook_block_module
@@ -106,7 +120,10 @@ hook_block.CELL_COUNTER_COUNT = 4096 -- power of two: the cell stub keeps the to
 hook_block.SAMPLES_OFFSET = hook_block.CELLS_OFFSET + hook_block.CELL_COUNTER_COUNT * 16
 hook_block.SAMPLE_SIZE_SHIFT = 3 -- 8 bytes
 hook_block.SAMPLE_COUNT = 0x2000 -- power of two: the sampler stub masks with it
-hook_block.BLOCK_SIZE = hook_block.SAMPLES_OFFSET + hook_block.SAMPLE_COUNT * 8
+hook_block.LUA_SAMPLES_OFFSET = hook_block.SAMPLES_OFFSET + hook_block.SAMPLE_COUNT * 8
+hook_block.LUA_SAMPLE_SIZE_SHIFT = 4 -- 16 bytes
+hook_block.LUA_SAMPLE_COUNT = 0x2000 -- power of two: the sampler stub masks with it
+hook_block.BLOCK_SIZE = hook_block.LUA_SAMPLES_OFFSET + hook_block.LUA_SAMPLE_COUNT * 16
 
 ---Event kinds. Cell hooks count in their own table and write no events.
 hook_block.HOOK_ID = {
@@ -142,6 +159,7 @@ function hook_block.open(address)
 		events = win32.array_at("profiler_event", bytes + hook_block.EVENTS_OFFSET),
 		cells = win32.array_at("profiler_cell_counter", bytes + hook_block.CELLS_OFFSET),
 		samples = win32.array_at("profiler_sample", bytes + hook_block.SAMPLES_OFFSET),
+		lua_samples = win32.array_at("profiler_lua_sample", bytes + hook_block.LUA_SAMPLES_OFFSET),
 		read_timestamp = function()
 			return tonumber(read_counter()) or 0
 		end,

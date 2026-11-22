@@ -162,6 +162,7 @@ local function write_header(session, frames)
 		session.frames_over_call_limit
 	)
 	line("entity sampler: %s, %d samples, %d lost", queries.sampler_active(session) and "on" or "off", session.samples_read, session.samples_lost)
+	line("Lua sampler: %s, %d samples, %d lost", session.lua_sampler_status or "not checked yet", session.lua_samples_read, session.lua_samples_lost)
 end
 
 ---What the profiler itself costs
@@ -287,6 +288,27 @@ local function write_entity_files(session)
 	if system_wide then
 		line("  %8.3f %8d  work before and after systems' per-entity loops, in no single entity", system_wide.ms_per_frame, system_wide.samples)
 		write_entity_file_systems(system_wide.systems, 8)
+	end
+end
+
+---Lua time by function, sampled with the JIT on
+---@param session profiler_session
+local function write_lua_functions(session)
+	if not queries.lua_sampler_active(session) then return end
+	local result = queries.lua_rows(session, session.lifetime_bucket)
+	line("")
+	line(
+		"Lua by function, sampled with the JIT on: ms per frame | samples | what. %d samples share %.2f ms per frame inside lua_pcall.",
+		result.samples,
+		result.lua_ms_per_frame
+	)
+	for index, row in ipairs(result.rows) do
+		if index > 40 then break end
+		line("  %8.3f %8d  %s [%s]", row.ms_per_frame, row.samples, row.label, row.kind)
+		for caller_index, caller in ipairs(row.callers) do
+			if caller_index > 3 then break end
+			line("           %8.3f  from %s", caller.ms_per_frame, caller.label)
+		end
 	end
 end
 
@@ -441,6 +463,7 @@ function report.write(session)
 	write_frame_breakdown(session, frames)
 	write_threads(session)
 	write_spikes(session)
+	write_lua_functions(session)
 	write_entity_files(session)
 	write_slow_against_normal(session)
 	write_materials(session)

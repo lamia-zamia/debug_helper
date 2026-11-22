@@ -1,4 +1,4 @@
--- The drill-down tabs: Spikes, Entities, Components and All items.
+-- The drill-down tabs: Spikes, Lua functions, Entities, Components and All items.
 
 local queries = dofile_once("mods/debug_helper/files/scripts/profiler/capture/queries.lua") ---@type profiler_queries_module
 local census = dofile_once("mods/debug_helper/files/scripts/profiler/capture/census.lua") ---@type profiler_census_module
@@ -320,6 +320,46 @@ local function build_entity_rows(session)
 		items[#items + 1] = item
 	end
 	return { items = items, samples = rows.samples }
+end
+
+---Lua time per function, from the Lua sampler
+---@param session profiler_session
+---@return {items:profiler_tree_item[], samples:integer}
+local function build_lua_rows(session)
+	local rows = queries.lua_rows(session, view:usage(session).totals)
+	local items = {}
+	for _, row in ipairs(rows.rows) do
+		local item = { label = row.label, ms_per_frame = row.ms_per_frame, children = {}, detail = ("%s, %d samples"):format(row.kind, row.samples) }
+		for _, caller in ipairs(row.callers) do
+			item.children[#item.children + 1] =
+				{ label = caller.label, ms_per_frame = caller.ms_per_frame, detail = ("%d samples"):format(caller.samples) }
+		end
+		items[#items + 1] = item
+	end
+	return { items = items, samples = rows.samples }
+end
+
+---Lua functions tab
+---@param session profiler_session
+---@param height number
+function detail_tabs.draw_lua(session, height)
+	local imgui = view.imgui
+	if not queries.lua_sampler_active(session) then
+		imgui.Text("Not available: " .. (session.lua_sampler_status or "not started yet"))
+		return
+	end
+	local rows = view:cached_rows("lua", session, 30, function()
+		return build_lua_rows(session)
+	end)
+	imgui.Text(
+		("%s: Lua time per function, from %d samples taken with the JIT on. ms = share of samples x time inside lua_pcall."):format(
+			view:span_label(),
+			rows.samples
+		)
+	)
+	if not tables.begin_tree("lua", math.max(height - 22, 40)) then return end
+	tables.draw_tree_items(rows.items, view:usage(session).busy_ms, "lua")
+	imgui.EndTable()
 end
 
 ---Entities tab

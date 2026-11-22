@@ -7,6 +7,7 @@ local sessions = dofile_once("mods/debug_helper/files/scripts/profiler/capture/s
 local event_reader = dofile_once("mods/debug_helper/files/scripts/profiler/capture/event_reader.lua") ---@type profiler_event_reader_module
 local samplers = dofile_once("mods/debug_helper/files/scripts/profiler/capture/samplers.lua") ---@type profiler_samplers_module
 local census = dofile_once("mods/debug_helper/files/scripts/profiler/capture/census.lua") ---@type profiler_census_module
+local lua_sampler = dofile_once("mods/debug_helper/files/scripts/profiler/capture/lua_sampler.lua") ---@type profiler_lua_sampler_module
 local file_export = dofile_once("mods/debug_helper/files/scripts/profiler/output/file_export.lua") ---@type profiler_file_export_module
 local report = dofile_once("mods/debug_helper/files/scripts/profiler/output/report.lua") ---@type profiler_report_module
 local REPORT_EVERY_TICKS = 600
@@ -91,8 +92,15 @@ function profiler.tick()
 	local before_entities = read_timestamp()
 	sessions.add_own_cost(running, "sample game", before_entities - after_read)
 	if control.sampler_enabled ~= 0 then samplers.read_entity_samples(running) end
+	local before_lua_samples = read_timestamp()
+	sessions.add_own_cost(running, "entity samples", before_lua_samples - before_entities)
+	if not running.lua_sampler_status then
+		running.lua_sampler_status = lua_sampler.enable(running)
+		print("[profiler] Lua sampler: " .. running.lua_sampler_status)
+	end
+	if control.lua_sampler_enabled ~= 0 then lua_sampler.read(running) end
 	local after_samples = read_timestamp()
-	sessions.add_own_cost(running, "entity samples", after_samples - before_entities)
+	sessions.add_own_cost(running, "Lua samples", after_samples - before_lua_samples)
 	file_export.start_due_trace(running)
 	file_export.step()
 	local after_export = read_timestamp()

@@ -114,16 +114,134 @@ local function emit_record(context)
 	return entry
 end
 
+---Jumps to `fail` unless [register - 8, register) lies in the state esi's stack. Clobbers eax and ecx
+---@param asm x86_assembler
+---@param register x86_operand
+---@param fail string
+local function require_frame_in_stack(asm, register, fail)
+	asm:mov(eax, register)
+	asm:sub(eax, at(esi, luajit_abi.LUA_STATE_STACK))
+	asm:sub(eax, 8)
+	asm:mov(ecx, at(esi, luajit_abi.LUA_STATE_STACK_SLOTS))
+	asm:shl(ecx, 3)
+	asm:sub(ecx, 8)
+	asm:cmp(eax, ecx)
+	asm:jae(fail) -- below the stack wraps to a large number
+end
+
+---Reads the frame under base edx of state esi into sample edi: the function, and for a C function its Lua caller.
+---The game thread keeps running, so every address is checked before it is read
+---@param context profiler_stub_context
+---@return number entry_address
+local function emit_lua_frame_reader(context)
+	local asm, control = context.asm, context.control
+	local running, caller = ffi.offsetof("profiler_lua_sample", "running"), ffi.offsetof("profiler_lua_sample", "caller")
+	local entry = asm:begin_routine()
+	require_frame_in_stack(asm, edx, "out")
+	asm:mov(eax, at(edx, -8))
+	asm:mov(at(edi, running), eax)
+	asm:mov(ecx, at(edx, -4)) -- frame link: a Lua caller's return PC when its low bits are clear
+	asm:test(ecx, 3)
+	asm:jne("out")
+	asm:push(edx)
+	asm:push(ecx)
+	asm:push(4)
+	asm:lea(eax, at(ecx, -4))
+	asm:push(eax)
+	asm:call(control("is_bad_read_ptr"))
+	asm:pop(ecx)
+	asm:pop(edx)
+	asm:test(eax, eax)
+	asm:jne("out")
+	asm:mov(eax, at(ecx, -4)) -- the CALL, whose A operand is the caller's distance in slots
+	asm:shr(eax, 8)
+	asm:and_(eax, 0xFF)
+	asm:shl(eax, 3)
+	asm:sub(edx, eax)
+	asm:sub(edx, 8)
+	require_frame_in_stack(asm, edx, "out")
+	asm:mov(eax, at(edx, -8))
+	asm:mov(at(edi, caller), eax)
+	asm:label("out")
+	asm:ret()
+	return entry
+end
+
+---Fills the next Lua sample from state esi and its global state ebx, then publishes it
+---@param context profiler_stub_context
+---@param frame_reader number
+---@return number entry_address
+local function emit_lua_sample_writer(context, frame_reader)
+	local asm, control = context.asm, context.control
+	local entry = asm:begin_routine()
+	asm:mov(edi, control("lua_sample_write"))
+	asm:and_(edi, hook_block.LUA_SAMPLE_COUNT - 1)
+	asm:shl(edi, hook_block.LUA_SAMPLE_SIZE_SHIFT)
+	asm:add(edi, context.block_address + hook_block.LUA_SAMPLES_OFFSET)
+	asm:mov(eax, at(ebx, luajit_abi.GLOBAL_VMSTATE))
+	asm:mov(at(edi, ffi.offsetof("profiler_lua_sample", "vmstate")), eax)
+	asm:mov(at(edi, ffi.offsetof("profiler_lua_sample", "caller")), 0)
+	asm:mov(ecx, control("active_lua_function"))
+	asm:mov(at(edi, ffi.offsetof("profiler_lua_sample", "running")), ecx)
+	asm:cmp(eax, luajit_abi.VMSTATE_C)
+	asm:je("c_function")
+	asm:cmp(eax, 0x10000)
+	asm:jae("publish") -- interpreter, GC or JIT compiler: the frame is in registers, so the callback stands in
+	asm:mov(edx, at(ebx, luajit_abi.GLOBAL_JIT_BASE))
+	asm:jmp("frame")
+	asm:label("c_function")
+	asm:mov(edx, at(esi, luajit_abi.LUA_STATE_BASE))
+	asm:label("frame")
+	asm:mov(at(edi, ffi.offsetof("profiler_lua_sample", "running")), 0)
+	asm:call(frame_reader)
+	asm:label("publish")
+	asm:inc(control("lua_sample_write"))
+	asm:ret()
+	return entry
+end
+
+---One Lua sample, when the game thread is inside lua_pcall. The state can be closed under us, hence the checks
+---@param context profiler_stub_context
+---@return number entry_address
+local function emit_lua_sampler(context)
+	local asm, control = context.asm, context.control
+	local writer = emit_lua_sample_writer(context, emit_lua_frame_reader(context))
+	local entry = asm:begin_routine()
+	asm:cmp(control("lua_sampler_enabled"), 0)
+	asm:je("out")
+	asm:mov(esi, control("active_lua_state"))
+	asm:test(esi, esi)
+	asm:je("out")
+	asm:push(luajit_abi.LUA_STATE_SIZE)
+	asm:push(esi)
+	asm:call(control("is_bad_read_ptr"))
+	asm:test(eax, eax)
+	asm:jne("out")
+	asm:mov(ebx, at(esi, luajit_abi.LUA_STATE_GLOBAL))
+	asm:push(luajit_abi.GLOBAL_JIT_BASE + 4 - luajit_abi.GLOBAL_VMSTATE)
+	asm:lea(eax, at(ebx, luajit_abi.GLOBAL_VMSTATE))
+	asm:push(eax)
+	asm:call(control("is_bad_read_ptr"))
+	asm:test(eax, eax)
+	asm:jne("out")
+	asm:call(writer)
+	asm:label("out")
+	asm:ret()
+	return entry
+end
+
 ---Thread body: never returns. Aligned dword reads need no locking, and only this thread writes samples
 ---@param context profiler_stub_context
 ---@return number entry_address
 local function emit_sampler(context)
 	local asm, control = context.asm, context.control
 	local samples = context.block_address + hook_block.SAMPLES_OFFSET
+	local lua_sampler = emit_lua_sampler(context)
 	local entry = asm:begin_routine()
 	asm:label("loop")
 	asm:push(1)
 	asm:call(control("sleep_function")) -- removes its own argument
+	asm:call(lua_sampler)
 	asm:cmp(control("sampler_enabled"), 0)
 	asm:je("next")
 	asm:mov(eax, control("current_system"))
@@ -344,7 +462,33 @@ local function push_called_function_index(asm)
 	asm:push(at(ebp, 8))
 end
 
----lua_pcall: records the called function's source and line, after the state gate
+---Jumps to `elsewhere` unless this is the game thread. Clobbers ecx
+---@param context profiler_stub_context
+---@param elsewhere string
+local function require_game_thread(context, elsewhere)
+	local asm = context.asm
+	asm:mov(ecx, CURRENT_THREAD_ID)
+	asm:cmp(ecx, context.control("main_thread_id"))
+	asm:jne(elsewhere)
+end
+
+---Tells the Lua sampler which function lua_pcall(L, nargs, ...) calls: the GCfunc under the arguments
+---@param context profiler_stub_context
+local function publish_called_function(context)
+	local asm = context.asm
+	require_game_thread(context, "not_published")
+	asm:mov(eax, at(ebp, 8))
+	asm:mov(eax, at(eax, luajit_abi.LUA_STATE_TOP))
+	asm:mov(ecx, at(ebp, 12))
+	asm:shl(ecx, 3)
+	asm:sub(eax, ecx)
+	asm:mov(eax, at(eax, -8))
+	asm:mov(context.control("active_lua_function"), eax)
+	asm:label("not_published")
+end
+
+---lua_pcall: records the called function's source and line, after the state gate. On the game thread it also
+---makes L the active state for the Lua sampler, and puts the outer one back on return
 ---@param context profiler_stub_context
 ---@param hook profiler_planned_hook
 ---@param original x86_operand
@@ -355,6 +499,13 @@ local function emit_pcall_hook(context, hook, original)
 	asm:sub(esp, -LUA_DEBUG_ON_STACK)
 	asm:push(esi)
 	asm:push(edi)
+	asm:push(control("active_lua_function"))
+	asm:push(control("active_lua_state"))
+	require_game_thread(context, "not_active")
+	asm:mov(eax, at(ebp, 8))
+	asm:mov(control("active_lua_state"), eax)
+	asm:mov(control("active_lua_function"), 0)
+	asm:label("not_active")
 	asm:xor(edi, edi)
 	asm:mov(esi, context.unknown_string)
 	asm:mov(eax, at(ebp, 8))
@@ -370,6 +521,7 @@ local function emit_pcall_hook(context, hook, original)
 	asm:add(esp, 8)
 	asm:cmp(eax, LUA_TFUNCTION)
 	asm:jne("enter")
+	publish_called_function(context)
 	push_called_function_index(asm)
 	asm:call(control("lua_pushvalue"))
 	asm:add(esp, 8)
@@ -398,6 +550,15 @@ local function emit_pcall_hook(context, hook, original)
 	asm:mov(eax, hook.id * 2 + 1)
 	asm:call(context.record)
 	asm:pop(eax)
+	require_game_thread(context, "not_restored")
+	asm:pop(ecx)
+	asm:mov(control("active_lua_state"), ecx)
+	asm:pop(ecx)
+	asm:mov(control("active_lua_function"), ecx)
+	asm:jmp("restored")
+	asm:label("not_restored")
+	asm:add(esp, 8)
+	asm:label("restored")
 	asm:pop(edi)
 	asm:pop(esi)
 	asm:leave()
