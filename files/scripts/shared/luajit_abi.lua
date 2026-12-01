@@ -19,9 +19,11 @@ local luajit_abi = {
 	LUA_DEBUG_FRAME_SLOT = 96, -- i_ci, private to LuaJIT
 	-- Internal structs of the shipped lua51.dll (2.0.4, x86), measured: docs/luajit.md in the repo root
 	LUA_STATE_SIZE = 48,
+	LUA_STATE_TYPE = 5, -- byte: 6 for a thread
 	LUA_STATE_GLOBAL = 8,
 	LUA_STATE_BASE = 16,
 	LUA_STATE_TOP = 20,
+	LUA_STATE_MAX_STACK = 24, -- the end of the usable slots; 6 reserved slots follow
 	LUA_STATE_STACK = 28,
 	LUA_STATE_STACK_SLOTS = 44,
 	GLOBAL_HOOK_FUNCTION = 0xC0,

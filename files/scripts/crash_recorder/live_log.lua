@@ -10,11 +10,12 @@ local live_log_text = dofile_once("mods/debug_helper/files/scripts/crash_recorde
 local live_log_native = dofile_once("mods/debug_helper/files/scripts/crash_recorder/live_log_native.lua") ---@type crash_live_log_native_module
 local live_log_objects = dofile_once("mods/debug_helper/files/scripts/crash_recorder/live_log_objects.lua") ---@type crash_live_log_objects_module
 local live_log_calls = dofile_once("mods/debug_helper/files/scripts/crash_recorder/live_log_calls.lua") ---@type crash_live_log_calls_module
+local live_log_lua_stack = dofile_once("mods/debug_helper/files/scripts/crash_recorder/live_log_lua_stack.lua") ---@type crash_live_log_lua_stack_module
 
 local eax, ebx, esi, edi = x86.eax, x86.ebx, x86.esi, x86.edi
 
-local TEXT_BYTES = 4096
-local SUMMARY_BYTES = 24 * 1024 -- Fault, up to 24 frames with symbol and module names, and the object list.
+local TEXT_BYTES = 8192
+local SUMMARY_BYTES = 24 * 1024 + live_log_lua_stack.TEXT_BYTES -- Fault, Lua stack, 24 named frames, objects.
 local ROW_BYTES = 384 -- Includes room for 128 bytes of API name and a 91-byte source path.
 local KEY_ROW_BYTES = ROW_BYTES + 480 -- Adds the quoted string argument, a repeat count and three caller lines.
 local DWORD_BYTES = 4
@@ -136,6 +137,24 @@ local LITERALS = {
 ---@field stack_limit number
 ---@field resynced number
 ---@field hex_digits number
+---@field lua_stack_title number
+---@field lua_slots_used number
+---@field lua_gettop number
+---@field lua_stack_slots number
+---@field lua_top_slots number
+---@field lua_window number
+---@field lua_window_end number
+---@field lua_count number
+---@field lua_more_strings number
+---@field lua_no_strings number
+---@field lua_unreadable number
+---@field lua_bad_string number
+---@field lua_truncated number
+---@field lua_bytes number
+---@field lua_number number
+---@field lua_unknown_tag number
+---@field lua_unwound number
+---@field lua_no_state number
 
 ---@class crash_live_log_history
 ---@field name_table number
@@ -153,6 +172,7 @@ local LITERALS = {
 ---@field regions number the named-region table
 ---@field lua_header number the first bytes of a lua_State or std::string, read without trusting the pointer
 ---@field script_text number
+---@field lua_stack number the Lua stack section's
 
 ---@class crash_live_log_state
 ---@field output number where the report text goes
@@ -165,10 +185,13 @@ local LITERALS = {
 ---@field regions number
 ---@field lua_header number
 ---@field script_text number
+---@field lua_stack number
 ---@field main_thread integer
 ---@field updated_entity number?
 ---@field lua_type number?
 ---@field lua_tolstring number?
+---@field lua_base number? where lua51.dll lies, for the Lua stack section
+---@field lua_size integer?
 ---@field history crash_live_log_history?
 ---@field main_base number?
 ---@field main_size integer?
@@ -265,8 +288,10 @@ local function copy_literals(pool)
 	for code, name in pairs(live_log.EXCEPTIONS) do
 		exceptions[code] = add_literal(pool, name)
 	end
-	for name, value in pairs(LITERALS) do
-		literals[name] = add_literal(pool, value)
+	for _, table in ipairs({ LITERALS, live_log_lua_stack.LITERALS }) do
+		for name, value in pairs(table) do
+			literals[name] = add_literal(pool, value)
+		end
 	end
 	local register_names, register_notes = {}, {}
 	for index, register in ipairs(minidump.CONTEXT_REGISTERS) do
@@ -287,6 +312,7 @@ local function reserve_scratch(pool)
 		regions = take(pool, live_log_native.REGION_COUNT_BYTES + live_log_native.REGION_SLOTS * live_log_native.REGION_BYTES),
 		lua_header = take(pool, live_log_native.LUA_STATE_HEADER_BYTES),
 		script_text = take(pool, SCRIPT_TEXT_BYTES),
+		lua_stack = take(pool, live_log_lua_stack.SCRATCH_BYTES),
 	}
 	assert(pool.offset <= TEXT_BYTES, "Too many crash log literals")
 	return reserved
@@ -318,6 +344,16 @@ local function prepare_names(buffer, history, snapshot)
 	end
 end
 
+---Where lua51.dll lies among the startup modules
+---@param modules crash_recorder_loaded_module[]
+---@return number? base
+---@return integer? size
+local function lua_module(modules)
+	for _, module in ipairs(modules) do
+		if module.label:lower() == "lua51.dll" then return module.base, module.size end
+	end
+end
+
 ---The history's name table and where lua51.dll lies, for the Lua sections
 ---@param buffer ffi.cdata*
 ---@param history crash_recorder_history
@@ -326,11 +362,7 @@ end
 ---@return crash_live_log_history
 local function prepare_history(buffer, history, dump, modules)
 	local prepared = { name_table = win32.address_of(buffer + TEXT_BYTES), name_count = history.name_count }
-	for _, module in ipairs(modules) do
-		if module.label:lower() == "lua51.dll" then
-			prepared.lua_base, prepared.lua_size = module.base, module.size
-		end
-	end
+	prepared.lua_base, prepared.lua_size = lua_module(modules)
 	prepare_names(buffer + TEXT_BYTES, history, assert(dump.history, "No history stream in the dump"))
 	return prepared
 end
@@ -392,6 +424,8 @@ function live_log.prepare(buffer, dump, history, modules, symbol_ranges, engine)
 	local exceptions, literals, register_names, register_notes = copy_literals(pool)
 	local reserved = reserve_scratch(pool)
 	local lua_type, lua_tolstring = lua_text_api()
+	local lua_base, lua_size = lua_module(modules)
+	live_log_lua_stack.prepare(reserved.lua_stack)
 	local cursor = { position = ffi.cast("uint8_t*", output) + SUMMARY_BYTES + row_bytes(history) }
 	local main_base, main_size = main_module(modules)
 	local modules_table, module_count = store_ranges(cursor, symbols.module_ranges(modules))
@@ -410,10 +444,13 @@ function live_log.prepare(buffer, dump, history, modules, symbol_ranges, engine)
 		regions = reserved.regions,
 		lua_header = reserved.lua_header,
 		script_text = reserved.script_text,
+		lua_stack = reserved.lua_stack,
 		main_thread = engine.main_thread,
 		updated_entity = engine.updated_entity,
 		lua_type = lua_type,
 		lua_tolstring = lua_tolstring,
+		lua_base = lua_base,
+		lua_size = lua_size,
 		history = history and prepare_history(buffer, history, dump, modules),
 		main_base = main_base,
 		main_size = main_size,
@@ -530,7 +567,8 @@ function live_log.generate(assembler, dump, state, hex, read_memory)
 	local native_location = live_log_native.emit_native_location(context, find_range, short_hex)
 	local error_text = live_log_text.emit_source(assembler, LUA_ERROR_BYTES)
 	local lua_exit = live_log_native.emit_lua_exit(context, error_text)
-	local fault = live_log_native.emit_fault(context, native_location, lua_exit)
+	local lua_stack = live_log_lua_stack.emit(context)
+	local fault = live_log_native.emit_fault(context, native_location, lua_exit, lua_stack)
 	local resync = emit_resync(context, native_location)
 	local stack = live_log_native.emit_stack(context, native_location, resync)
 	local registers = live_log_native.emit_registers(context)

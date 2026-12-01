@@ -320,8 +320,9 @@ end
 ---@param context crash_live_log_context
 ---@param native_location number
 ---@param lua_exit number
+---@param lua_stack number the Lua stack section, which decides itself whether the fault concerns LuaJIT
 ---@return number entry_address
-function live_log_native.emit_fault(context, native_location, lua_exit)
+function live_log_native.emit_fault(context, native_location, lua_exit, lua_stack)
 	local assembler, literals, write = context.assembler, context.literals, context.write
 	local exception = context.dump.exception
 	local entry = assembler:begin_routine()
@@ -344,6 +345,7 @@ function live_log_native.emit_fault(context, native_location, lua_exit)
 	assembler:jne("not_lua_exit")
 	assembler:call(lua_exit)
 	assembler:label("not_lua_exit")
+	assembler:call(lua_stack)
 	assembler:ret()
 	return entry
 end
